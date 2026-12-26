@@ -21,6 +21,7 @@ private struct Heading: Identifiable {
     let entry: OutlineEntry
     let parent: String
     let bookmark: Bookmark
+    let issue: String?
     var id: Int { entry.line }
 }
 
@@ -39,9 +40,13 @@ private struct HeadingIndex {
             let path = parents + [entry.title]
             let occurrence = counts[path, default: 0]
             counts[path] = occurrence + 1
+            let issue: String?
+            if entry.title.trimmingCharacters(in: .whitespaces).isEmpty { issue = "标题为空" }
+            else if entry.level > (ancestors.last?.level ?? 0) + 1 { issue = "跳至 \(entry.level) 级标题" }
+            else { issue = nil }
             ancestors.append(entry)
             return Heading(entry: entry, parent: parents.joined(separator: "  ›  "),
-                           bookmark: .init(path: path, occurrence: occurrence))
+                           bookmark: .init(path: path, occurrence: occurrence), issue: issue)
         }
         all = headings
         guard headings.count > capacity else {
@@ -87,6 +92,7 @@ private struct HeadingIndex {
 struct WaveOutline: View {
     let entries: [OutlineEntry]
     let currentLine: Int
+    let overPaper: Bool
     @Binding var showIndex: Bool
     let onJump: (Int) -> Void
 
@@ -96,7 +102,7 @@ struct WaveOutline: View {
     var body: some View {
         GeometryReader { geometry in
             let capacity = max(1, Int((geometry.size.height - 50) / WaveRail.pitch))
-            WaveRail(headings: index.visible, currentLine: currentLine,
+            WaveRail(headings: index.visible, currentLine: currentLine, overPaper: overPaper,
                      container: geometry.size, bookmarks: $bookmarks,
                      showIndex: $showIndex, onJump: onJump)
                 .onChange(of: entries, initial: true) {
@@ -125,6 +131,7 @@ private struct WaveRail: View {
 
     let headings: [Heading]
     let currentLine: Int
+    let overPaper: Bool
     let container: CGSize
     @Binding var bookmarks: Set<Heading.Bookmark>
     @Binding var showIndex: Bool
@@ -158,11 +165,14 @@ private struct WaveRail: View {
     var body: some View {
         let current = HeadingIndex.activeIndex(in: headings, line: currentLine)
         let highlighted = target ?? current
-        let idleOpacity = colorScheme == .dark ? 0.28 : 0.20
+        // Only the ticks sit on the paper. The bubble and index always
+        // inherit the user's chosen appearance.
+        let ink: Color = overPaper ? .black : .primary
+        let idleOpacity = !overPaper && colorScheme == .dark ? 0.28 : 0.20
         VStack(alignment: .leading, spacing: 0) {
             ForEach(headings.indices, id: \.self) { i in
                 Rectangle()
-                    .fill(Color.primary.opacity(i == highlighted ? 0.94 : idleOpacity))
+                    .fill(ink.opacity(i == highlighted ? 0.94 : idleOpacity))
                     // Scale the painted bar, keeping layout and hit targets fixed.
                     .frame(width: 26, height: 2)
                     .scaleEffect(x: length(at: i) / 26, y: 1, anchor: .leading)
@@ -317,12 +327,14 @@ private struct OutlinePanel: View {
         case all = "全部标题"
         case chapters = "主要章节"
         case saved = "书签"
+        case structure = "检查"
     }
 
     private var results: [Heading] {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if keyword.isEmpty && scope == .all { return headings }
         return headings.filter { heading in
+            if scope == .structure && heading.issue == nil { return false }
             if scope == .chapters && heading.entry.level > 2 { return false }
             if scope == .saved && !bookmarks.contains(heading.bookmark) { return false }
             return keyword.isEmpty || heading.entry.title.localizedStandardContains(keyword)
@@ -402,6 +414,7 @@ private struct OutlinePanel: View {
 
     private var emptyMessage: String {
         if headings.isEmpty { return "文档中还没有标题" }
+        if scope == .structure && query.isEmpty { return "标题层级连续，没有空标题" }
         if scope == .saved && query.isEmpty { return "本次打开期间还没有添加书签" }
         return "没有匹配的标题"
     }
@@ -411,8 +424,13 @@ private struct OutlinePanel: View {
             Button {
                 onJump(heading.id)
             } label: {
-                Text(heading.entry.title)
-                    .fontWeight(heading.entry.level <= 2 ? .medium : .regular)
+                VStack(alignment: .leading, spacing: 2) {
+                    if scope == .structure, let problem = heading.issue {
+                        Text("第 \(heading.id) 行 · \(problem)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(heading.entry.title.isEmpty ? "未命名标题" : heading.entry.title)
+                        .fontWeight(heading.entry.level <= 2 ? .medium : .regular)
+                }
                     .lineLimit(2)
                     .padding(.leading, CGFloat(max(0, heading.entry.level - 1)) * 11)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
