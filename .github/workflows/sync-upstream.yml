@@ -22,3 +22,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=main --jq '.message'
+
+      - name: Sync new version tags from upstream
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream="https://github.com/HighsunYvY/SunPig-Markdown.git"
+          fork="https://github.com/$GITHUB_REPOSITORY.git"
+          cd "$RUNNER_TEMP"
+          git ls-remote --tags --refs "$upstream" > upstream.tags
+          git ls-remote --tags --refs "$fork" > fork.tags
+
+          # Match the release code format in Scripts/release_code.py.
+          missing=()
+          while read -r oid ref; do
+            [[ $ref =~ ^refs/tags/[0-9]{2}[A-Z][0-9A-F]{3}$ ]] || continue
+            current=$(awk -v ref="$ref" '$2 == ref {print $1}' fork.tags)
+            if [[ -z $current ]]; then
+              missing+=("$ref:$ref")
+            elif [[ $current != "$oid" ]]; then
+              echo "::warning::Keeping conflicting fork tag ${ref#refs/tags/}."
+            fi
+          done < upstream.tags
+
+          if (( ${#missing[@]} == 0 )); then
+            echo "No missing version tags."
+            exit 0
+          fi
+
+          # Transfer tag objects intact, including annotations and signatures.
+          git init --quiet --bare tags.git
+          cd tags.git
+          git fetch --no-tags "$upstream" "${missing[@]}"
+          git -c 'credential.helper=!gh auth git-credential' push --atomic "$fork" "${missing[@]}"
